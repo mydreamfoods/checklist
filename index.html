@@ -90,6 +90,8 @@ aside#side{width:270px;flex:none;background:#0f2a30;color:#e6f3f5;position:stick
 .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .row label{font-size:12px;color:var(--muted);font-weight:600}
 .field{display:flex;flex-direction:column;gap:4px}
+.nq{position:relative}.nq input{padding-right:30px!important;min-width:220px}
+.nq button{position:absolute;right:6px;top:50%;transform:translateY(-50%);border:0;background:none;color:var(--muted);cursor:pointer;font-size:13px}
 .field input,.field select{padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:#fff;min-width:140px}
 .quick button{background:var(--brand-soft);color:var(--brand);border:0;border-radius:20px;padding:7px 12px;font-weight:600;cursor:pointer;font-size:13px}
 .quick button.on{background:var(--brand);color:#fff}
@@ -189,9 +191,11 @@ aside#side{width:270px;flex:none;background:#0f2a30;color:#e6f3f5;position:stick
       <div class="row">
         <div class="field"><label>From</label><input type="date" id="from"></div>
         <div class="field"><label>To</label><input type="date" id="to"></div>
-        <div class="field" id="nameWrap"><label>Name</label><select id="nameSel"></select></div>
+        <div class="field" id="nameWrap"><label>Name</label>
+          <div class="nq"><input id="nameQ" list="nameList" placeholder="All staff – type a name" autocomplete="off"><button type="button" id="nameClear" title="Clear">✕</button></div>
+          <datalist id="nameList"></datalist><select id="nameSel" class="hidden"></select></div>
       </div>
-      <div class="row"><input id="search" placeholder="Search task or Task ID…"></div>
+      <div class="row"><input id="search" placeholder="Search task, Task ID or name…"></div>
     </div>
 
     <div class="kpis" id="kpis"></div>
@@ -297,12 +301,11 @@ function startApp(){
   $('who').innerHTML = `${esc(S.display)} <small>· ${esc(S.desig || S.role)}</small>`;
   renderProfile();
   showAvatar();
-  const sel = $('nameSel');
-  const opts = S.role==='Admin' ? ['', ...S.names] : (S.names.length>1 ? ['', ...S.names] : null);
-  if (opts){
-    sel.innerHTML = opts.map(n => `<option value="${n}">${n || 'All'}</option>`).join('');
-    $('nameWrap').classList.remove('hidden');
-  } else $('nameWrap').classList.add('hidden');
+  // Name filter (admin): type-to-search box, filters instantly on the loaded tasks
+  $('nameQ').value = '';
+  $('nameList').innerHTML = '';
+  if (S.role==='Admin'){ syncNames(S.names.map(n => ({name:n}))); $('nameWrap').classList.remove('hidden'); }
+  else $('nameWrap').classList.add('hidden');
   setRange('today'); load();
 }
 
@@ -323,7 +326,7 @@ async function load(fresh){
     }
     TASKS = r.tasks.filter(t => t.date >= from && t.date <= to).map(t => { const c = cls(t.status); return {...t, status: ({pend:'Pending', done:'Done', delay:'Done but Delay'})[c] || String(t.status).trim()}; });   // safety: keep only chosen range
     NOW = r.serverNow || Date.now();
-    if (S.role==='Admin' && !$('nameSel').value) syncNames(TASKS);
+    if (S.role==='Admin') syncNames(TASKS);
     render();
   }catch(err){
     if (my !== REQ) return;
@@ -331,19 +334,20 @@ async function load(fresh){
   }
 }
 
-// Admin: add any names found in the tasks to the Name dropdown (keeps current choice)
+// Admin: keep the Name suggestions list up to date with names in the data
 function syncNames(tasks){
-  const sel = $('nameSel'), have = new Set([...sel.options].map(o => o.value));
-  const add = [...new Set(tasks.map(t => t.name))].filter(n => n && !have.has(n)).sort();
+  const dl = $('nameList'), have = new Set([...dl.options].map(o => o.value));
+  const add = [...new Set(tasks.map(t => t.name))].filter(n => n && !have.has(n));
   if (!add.length) return;
-  const cur = sel.value;
-  const all = [...[...sel.options].map(o => o.value).filter(Boolean), ...add].sort();
-  sel.innerHTML = ['', ...all].map(n => `<option value="${esc(n)}">${n ? esc(n) : 'All'}</option>`).join('');
-  sel.value = cur;
+  const all = [...have, ...add].sort((a,b) => a.localeCompare(b));
+  dl.innerHTML = all.map(n => `<option value="${esc(n)}"></option>`).join('');
 }
 function render(){
   const q = $('search').value.trim().toLowerCase();
-  const base = TASKS.filter(t => !q || String(t.task).toLowerCase().includes(q) || String(t.id).includes(q));
+  const nq = (S.role==='Admin' ? $('nameQ').value : '').trim().toLowerCase();
+  const base = TASKS.filter(t =>
+    (!nq || String(t.name).toLowerCase().includes(nq)) &&
+    (!q || String(t.task).toLowerCase().includes(q) || String(t.id).includes(q) || String(t.name).toLowerCase().includes(q)));
 
   // KPI / status chips
   const counts = {};
@@ -392,7 +396,8 @@ let dateTimer;
   document.querySelectorAll('#quick button').forEach(b=>b.classList.remove('on'));
   clearTimeout(dateTimer); dateTimer = setTimeout(load, 700);   // wait till both dates are picked
 });
-$('nameSel').onchange = () => load();
+$('nameQ').oninput = render;
+$('nameClear').onclick = () => { $('nameQ').value = ''; render(); $('nameQ').focus(); };
 $('refreshBtn').onclick = () => load(true);
 $('search').oninput = render;
 
