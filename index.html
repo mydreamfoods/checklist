@@ -35,6 +35,8 @@ button,input,select{font:inherit}
 header{height:64px;background:var(--brand);color:#fff;padding:12px 16px;display:flex;align-items:center;gap:12px;position:sticky;top:0;z-index:5}
 header h2{font-size:17px;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 header small{opacity:.85;font-weight:400}
+.sync{font-size:12px;opacity:.85;white-space:nowrap}
+@media (max-width:600px){.sync{display:none}}
 .avatar{width:40px;height:40px;border-radius:50%;flex:none;border:2px solid rgba(255,255,255,.8);background:#fff center/cover no-repeat;
   display:grid;place-items:center;color:var(--brand);font-weight:700;font-size:16px;cursor:pointer;position:relative;padding:0}
 .avatar .cam{position:absolute;right:-3px;bottom:-3px;width:18px;height:18px;border-radius:50%;background:#fff;color:var(--brand);
@@ -166,6 +168,7 @@ aside#side{width:270px;flex:none;background:#0f2a30;color:#e6f3f5;position:stick
     <button class="avatar" id="avatar" title="Change profile photo" type="button"><span id="avInit"></span><span class="cam">📷</span></button>
     <input type="file" id="photoInput" accept="image/*" class="hidden">
     <h2 id="who">Tasks</h2>
+    <span id="syncInfo" class="sync"></span>
     <button class="ghost" id="refreshBtn" title="Refresh">⟳</button>
     <button class="ghost" id="logoutBtn">Logout</button>
   </header>
@@ -183,9 +186,10 @@ aside#side{width:270px;flex:none;background:#0f2a30;color:#e6f3f5;position:stick
   <main>
     <div class="controls">
       <div class="row quick" id="quick">
-        <button data-q="today" class="on">Today</button>
+        <button data-q="recent" class="on">Yesterday + Today</button>
+        <button data-q="today">Today</button>
         <button data-q="yesterday">Yesterday</button>
-        <button data-q="week">Last 7 days</button>
+        <button data-q="week">This week</button>
         <button data-q="month">This month</button>
       </div>
       <div class="row">
@@ -240,12 +244,23 @@ async function api(body){
 /* ---------- dates ---------- */
 const pad = n => String(n).padStart(2,'0');
 const iso = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+// Only this month can be viewed (plus yesterday on the 1st)
+function bounds(){
+  const n = new Date(), y = new Date(); y.setDate(y.getDate()-1);
+  const first = new Date(n.getFullYear(), n.getMonth(), 1), last = new Date(n.getFullYear(), n.getMonth()+1, 0);
+  return { min: iso(y < first ? y : first), max: iso(last) };
+}
+function weekStart(){ const d = new Date(); d.setDate(d.getDate() - ((d.getDay()+6)%7)); return d; }   // Monday
+function clampMin(d){ const b = bounds().min; return iso(d) < b ? b : iso(d); }
 function setRange(q){
-  const t = new Date(), f = new Date();
+  const t = new Date(); let f = new Date();
+  if (q==='recent') f.setDate(f.getDate()-1);
   if (q==='yesterday'){ t.setDate(t.getDate()-1); f.setDate(f.getDate()-1); }
-  if (q==='week') f.setDate(f.getDate()-6);
+  if (q==='week') f = weekStart();
   if (q==='month') f.setDate(1);
-  $('from').value = iso(f); $('to').value = iso(t);
+  const b = bounds();
+  $('from').min = $('to').min = b.min; $('from').max = $('to').max = b.max;
+  $('from').value = (q==='recent' || q==='yesterday') ? iso(f) : clampMin(f); $('to').value = iso(t);
   document.querySelectorAll('#quick button').forEach(b => b.classList.toggle('on', b.dataset.q===q));
 }
 const fmtDay = s => new Date(s+'T00:00:00').toLocaleDateString('en-IN',{weekday:'short',day:'2-digit',month:'short',year:'numeric'});
@@ -281,8 +296,12 @@ $('loginForm').addEventListener('submit', async e => {
   try{
     const r = await api({ action:'login', userId:$('uid').value, password:$('pwd').value });
     if (!r.ok) throw new Error(r.error);
-    S = { token:r.token, role:r.role, display:r.display, names:r.names, userId:r.userId, photo:r.photo||'', desig:r.designation||'', dept:r.department||'', company:r.company||'', exp:Date.now()+6*3600e3 };
+    const old = store.get('mdfTaskSession');
+    S = { token:r.token, role:r.role, display:r.display, names:r.names, userId:r.userId,
+          photo: (old && old.userId===r.userId && old.photo) || '', desig:r.designation||'', dept:r.department||'', company:r.company||'', exp:Date.now()+6*3600e3 };
     store.set('mdfTaskSession', S);
+    DAYS = {}; DAY_AT = {};
+    if (r.recent) putDays(r.recentFrom, r.recentTo, r.recent, Date.now(), r.serverNow);
     startApp();
   }catch(err){ $('loginErr').textContent = err.message || 'Login failed'; }
   $('loginBtn').disabled = false; $('loginBtn').textContent = 'Login';
@@ -290,7 +309,7 @@ $('loginForm').addEventListener('submit', async e => {
 
 function logout(msg){
   if (S) api({ action:'logout', token:S.token }).catch(()=>{});
-  S = null; store.del('mdfTaskSession');
+  S = null; store.del('mdfTaskSession'); DAYS = {}; DAY_AT = {}; clearInterval(liveTimer);
   $('app').classList.add('hidden'); $('login').classList.remove('hidden');
   $('pwd').value = ''; $('loginErr').textContent = msg || '';
 }
@@ -306,32 +325,95 @@ function startApp(){
   $('nameList').innerHTML = '';
   if (S.role==='Admin'){ syncNames(S.names.map(n => ({name:n}))); $('nameWrap').classList.remove('hidden'); }
   else $('nameWrap').classList.add('hidden');
-  setRange('today'); load();
+  setRange('recent');
+  if (!Object.keys(DAYS).length) restoreDays();          // reopened page: show last saved copy at once
+  render();
+  const y = new Date(); y.setDate(y.getDate()-1);
+  const fromLogin = DAY_AT[iso(new Date())] > 1;          // login reply already brought yesterday + today
+  (fromLogin ? Promise.resolve() : fetchDays(iso(y), iso(new Date())))
+    .then(() => fetchDays(clampMin(weekStart()), iso(new Date()), { silent: true }))   // rest of the week, quietly
+    .catch(() => {});
+  loadPhoto();                                            // photo last – never blocks
+  startLive();
 }
 
-/* ---------- data ---------- */
-let REQ = 0;   // only the latest request may update the screen
-async function load(fresh){
+/* ---------- data ----------
+ * DAYS keeps tasks per date. Screens are drawn from DAYS, so replies can arrive in any order.
+ */
+let DAYS = {}, DAY_AT = {}, liveTimer = null, lastFresh = 0, inFlight = 0;
+const normTask = t => { const c = cls(t.status); return {...t, status: ({pend:'Pending', done:'Done', delay:'Done but Delay'})[c] || String(t.status).trim()}; };
+function datesBetween(f, t){ const out = []; for (let d = new Date(f+'T00:00:00'); iso(d) <= t; d.setDate(d.getDate()+1)) out.push(iso(d)); return out; }
+function putDays(from, to, tasks, startedAt, serverNow){
+  const by = {}; datesBetween(from, to).forEach(d => by[d] = []);
+  tasks.forEach(t => { if (by[t.date]) by[t.date].push(normTask(t)); });
+  Object.keys(by).forEach(d => { if (!DAY_AT[d] || startedAt >= DAY_AT[d]) { DAYS[d] = by[d]; DAY_AT[d] = startedAt; } });
+  if (serverNow) NOW = serverNow;
+  if (S && S.role==='Admin') syncNames(tasks);
+  saveDays();
+}
+function saveDays(){   // keep yesterday + today in the browser for an instant next open
+  if (!S) return;
+  const y = new Date(); y.setDate(y.getDate()-1);
+  const keep = {}; [iso(y), iso(new Date())].forEach(d => { if (DAYS[d]) keep[d] = DAYS[d]; });
+  store.set('mdfDays_' + S.userId, { at: Date.now(), days: keep });
+}
+function restoreDays(){
+  const c = S && store.get('mdfDays_' + S.userId);
+  if (c && c.days && Date.now() - c.at < 12*3600e3) Object.keys(c.days).forEach(d => { DAYS[d] = c.days[d]; DAY_AT[d] = 1; });
+}
+function setSync(txt){ $('syncInfo').textContent = txt; }
+async function fetchDays(from, to, opt = {}){
+  const startedAt = Date.now();
+  inFlight++; setSync('Updating…');
+  try{
+    const r = await api({ action:'tasks', token:S.token, from, to, name:'', fresh: !!opt.fresh });
+    if (!r.ok){
+      if (r.error==='SESSION_EXPIRED'){ logout('Session expired, please login again.'); return; }
+      throw new Error(r.error);
+    }
+    putDays(from, to, r.tasks, startedAt, r.serverNow);
+    render();
+  }catch(err){
+    if (!opt.silent) toast('⚠ ' + (err.message || 'Could not load tasks'));
+    throw err;
+  }finally{
+    inFlight--;
+    setSync(inFlight ? 'Updating…' : 'Updated ' + new Date().toLocaleTimeString('en-IN',{hour:'numeric',minute:'2-digit'}));
+  }
+}
+// Called when the date range changes: draw what we have, fetch only the missing days
+function load(fresh){
   const from = $('from').value, to = $('to').value;
   if (!from || !to) return;
   if (from > to){ $('kpis').innerHTML=''; $('out').innerHTML = '<div class="empty">⚠ From date is after To date.</div>'; return; }
-  const my = ++REQ;
-  $('out').innerHTML = '<div class="loading"><div class="spin"></div>Loading tasks…</div>'; $('kpis').innerHTML = '';
+  const b = bounds();
+  if (from < b.min || to > b.max){ $('kpis').innerHTML=''; $('out').innerHTML = '<div class="empty">⚠ Only this month can be viewed.</div>'; return; }
+  const missing = datesBetween(from, to).filter(d => !DAYS[d]);
+  render();
+  if (fresh) return fetchDays(from, to, { fresh: true }).catch(() => {});
+  if (missing.length) fetchDays(missing[0], missing[missing.length-1]).catch(() => {});
+}
+// Live status: re-check yesterday + today every minute, and right after coming back to the tab
+function refreshRecent(fresh){
+  if (!S) return;
+  const y = new Date(); y.setDate(y.getDate()-1);
+  fetchDays(iso(y), iso(new Date()), { fresh, silent: true }).catch(() => {});
+}
+function startLive(){
+  clearInterval(liveTimer);
+  liveTimer = setInterval(() => { if (!document.hidden) refreshRecent(false); }, 60000);
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || !S) return;
+  const fresh = Date.now() - lastFresh > 20000;           // back from filling a form -> check now
+  if (fresh) lastFresh = Date.now();
+  refreshRecent(fresh);
+});
+async function loadPhoto(){
   try{
-    const r = await api({ action:'tasks', token:S.token, from, to, name:$('nameSel').value || '', fresh: fresh===true });
-    if (my !== REQ) return;                       // a newer request was made – ignore this reply
-    if (!r.ok){
-      if (r.error==='SESSION_EXPIRED') return logout('Session expired, please login again.');
-      throw new Error(r.error);
-    }
-    TASKS = r.tasks.filter(t => t.date >= from && t.date <= to).map(t => { const c = cls(t.status); return {...t, status: ({pend:'Pending', done:'Done', delay:'Done but Delay'})[c] || String(t.status).trim()}; });   // safety: keep only chosen range
-    NOW = r.serverNow || Date.now();
-    if (S.role==='Admin') syncNames(TASKS);
-    render();
-  }catch(err){
-    if (my !== REQ) return;
-    $('out').innerHTML = `<div class="empty">⚠ ${err.message || 'Could not load tasks'}</div>`;
-  }
+    const r = await api({ action:'photo', token:S.token });
+    if (r.ok && r.photo !== S.photo){ S.photo = r.photo || ''; store.set('mdfTaskSession', S); showAvatar(); renderProfile(); }
+  }catch(e){}
 }
 
 // Admin: keep the Name suggestions list up to date with names in the data
@@ -343,6 +425,13 @@ function syncNames(tasks){
   dl.innerHTML = all.map(n => `<option value="${esc(n)}"></option>`).join('');
 }
 function render(){
+  const from = $('from').value, to = $('to').value;
+  const want = from && to && from <= to ? datesBetween(from, to) : [];
+  TASKS = [].concat(...want.map(d => DAYS[d] || []));
+  if (want.length && !want.some(d => DAYS[d])){
+    $('kpis').innerHTML = ''; renderSide([]);
+    $('out').innerHTML = '<div class="loading"><div class="spin"></div>Loading tasks…</div>'; return;
+  }
   const q = $('search').value.trim().toLowerCase();
   const nq = (S.role==='Admin' ? $('nameQ').value : '').trim().toLowerCase();
   const base = TASKS.filter(t =>
@@ -398,7 +487,7 @@ let dateTimer;
 });
 $('nameQ').oninput = render;
 $('nameClear').onclick = () => { $('nameQ').value = ''; render(); $('nameQ').focus(); };
-$('refreshBtn').onclick = () => load(true);
+$('refreshBtn').onclick = () => { lastFresh = Date.now(); load(true); };
 $('search').oninput = render;
 
 /* ---------- profile card ---------- */
