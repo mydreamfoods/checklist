@@ -1,600 +1,476 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>My Tasks – MDF</title>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-<style>
-:root{
-  --bg:#eef7f9; --card:#fff; --ink:#123038; --muted:#5d7a82; --line:#d6e8ec;
-  --brand:#00838f; --brand2:#0097a7; --brand-soft:#e0f4f6;
-  --done:#1e8e3e; --done-bg:#e6f4ea; --delay:#b26a00; --delay-bg:#fff4e0;
-  --pend:#c62828; --pend-bg:#fdecea; --other:#5f6368; --other-bg:#f1f3f4;
-}
-*{box-sizing:border-box;margin:0;padding:0}
-body{font-family:Inter,system-ui,sans-serif;background:var(--bg);color:var(--ink);min-height:100vh;font-size:14px}
-button,input,select{font:inherit}
-.hidden{display:none!important}
+/************************************************************
+ * TaskDash.gs – Team Task Dashboard API
+ * 4th file in the existing project (no doGet here – Code.gs keeps its doGet).
+ * Logins come from the users tab (gid 654246102) of the Checklist sheet:
+ *   A Name | B Email Address | C Contact | D Department | E Designation |
+ *   F Company | G Active/Inactive | H User | I Password
+ * Inactive users cannot log in and are hidden from the admin name list.
+ ************************************************************/
 
-/* Login */
-#login{min-height:100vh;display:grid;place-items:center;padding:16px;
-  background:linear-gradient(135deg,#00838f 0%,#4dd0e1 100%)}
-.login-card{background:#fff;width:100%;max-width:360px;border-radius:16px;padding:28px 24px;box-shadow:0 12px 40px rgba(0,0,0,.18)}
-.login-card h1{font-size:22px;margin-bottom:4px}
-.login-card p{color:var(--muted);margin-bottom:20px}
-.login-card label{display:block;font-weight:600;font-size:13px;margin:12px 0 6px}
-.login-card input{width:100%;padding:12px;border:1px solid var(--line);border-radius:10px;outline:none}
-.login-card input:focus{border-color:var(--brand)}
-.btn{background:var(--brand);color:#fff;border:0;border-radius:10px;padding:12px 16px;font-weight:600;cursor:pointer}
-.btn:disabled{opacity:.6}
-.login-card .btn{width:100%;margin-top:20px}
-.err{color:var(--pend);font-size:13px;margin-top:10px;min-height:18px}
+const TD_SHEET_ID    = '1UXx-eEVyjO_ItLnbg_HNxM_-jh7033NssKxdEmFRrN0'; // Checklist sheet
+const TD_MASTER_TAB  = 'Master';
+const TD_USERS_GID   = 654246102;          // users tab (found by gid, so renaming the tab is safe)
+const TD_ADMIN_USERS = ['admin'];          // values from col H "User" who can see everyone's tasks
+// Fixed admin login (works even if not in the users tab). Sees ALL checklist tasks.
+const TD_ADMIN_LOGIN = { user: 'admin', pass: '5555' };
+const TD_SESSION_SEC = 21600;              // 6 hours
+const TD_MAX_DAYS    = 62;
 
-/* App */
-header{height:64px;background:var(--brand);color:#fff;padding:12px 16px;display:flex;align-items:center;gap:12px;position:sticky;top:0;z-index:5}
-header h2{font-size:17px;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-header small{opacity:.85;font-weight:400}
-.sync{font-size:12px;opacity:.85;white-space:nowrap}
-@media (max-width:600px){.sync{display:none}}
-.avatar{width:40px;height:40px;border-radius:50%;flex:none;border:2px solid rgba(255,255,255,.8);background:#fff center/cover no-repeat;
-  display:grid;place-items:center;color:var(--brand);font-weight:700;font-size:16px;cursor:pointer;position:relative;padding:0}
-.avatar .cam{position:absolute;right:-3px;bottom:-3px;width:18px;height:18px;border-radius:50%;background:#fff;color:var(--brand);
-  font-size:11px;display:grid;place-items:center;box-shadow:0 1px 3px rgba(0,0,0,.3)}
-.avatar.busy{opacity:.5}
-.toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#123038;color:#fff;padding:10px 16px;border-radius:10px;
-  font-size:13px;z-index:20;max-width:calc(100% - 32px)}
-.ghost{background:rgba(255,255,255,.15);color:#fff;border:0;border-radius:8px;padding:8px 12px;cursor:pointer;font-weight:500}
-main{max-width:1100px;margin:0 auto;padding:16px}
+// Users tab columns (0-based)
+const TD_U = { NAME:0, EMAIL:1, DEPT:3, DESIG:4, COMPANY:5, ACTIVE:6, USER:7, PASS:8 };
+// Master columns (0-based)
+const TD_C = { NAME:0, EMAIL:1, DEPT:2, ID:3, FREQ:4, TASK:5, PLANNED:6, ACTUAL:7, STATUS:8, LINK:9,
+               PLAN_DT:17, ACT_DT:18, CHECK:20, DIFF:21 };
 
-/* Sidebar */
-#app{min-height:100vh}
-.layout{display:flex;min-height:calc(100vh - 64px)}
-.content{flex:1;min-width:0}
-aside#side{width:270px;flex:none;background:#0f2a30;color:#e6f3f5;position:sticky;top:64px;height:calc(100vh - 64px);
-  overflow-y:auto;transition:margin-left .25s ease;padding:16px 12px 24px}
-#app.side-closed aside#side{margin-left:-270px}
-.menu-btn{width:40px;height:40px;flex:none;border-radius:10px;border:1px solid rgba(255,255,255,.35);background:rgba(255,255,255,.1);
-  color:#fff;font-size:20px;line-height:1;cursor:pointer;display:grid;place-items:center}
-.profile{display:flex;flex-direction:column;align-items:center;text-align:center;gap:10px;padding:8px 6px 18px;margin-bottom:6px;border-bottom:1px solid rgba(255,255,255,.1)}
-.profile .pic{width:140px;height:140px;border-radius:50%;flex:none;background:#4dd0e1 center/cover no-repeat;display:grid;place-items:center;
-  font-size:56px;font-weight:700;color:#0f2a30;cursor:pointer;position:relative;border:4px solid rgba(77,208,225,.55);box-shadow:0 6px 18px rgba(0,0,0,.35)}
-.profile .pic .cam{position:absolute;right:8px;bottom:8px;width:30px;height:30px;border-radius:50%;background:#fff;font-size:15px;
-  display:grid;place-items:center;box-shadow:0 1px 4px rgba(0,0,0,.35)}
-.profile .dg{font-size:15px;color:#4dd0e1;font-weight:700}
-.profile .dp{font-size:12.5px;color:#9cc7cd;margin-top:2px}
-.side-sec{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:#7fb3bb;font-weight:700;margin:18px 6px 8px}
-.side-sec:first-child{margin-top:0}
-.side-range{font-size:12px;color:#9cc7cd;margin:0 6px 10px}
-.s-item{display:flex;align-items:center;gap:10px;width:100%;background:none;border:0;color:inherit;text-align:left;
-  padding:10px 10px;border-radius:10px;cursor:pointer;font-size:14px}
-.s-item:hover{background:rgba(255,255,255,.06)}
-.s-item.on{background:rgba(77,208,225,.16);color:#fff}
-.s-item .dot{width:10px;height:10px;border-radius:50%;flex:none}
-.s-item .lbl2{flex:1}
-.s-item b{font-variant-numeric:tabular-nums;font-size:15px}
-.s-day{display:block;width:100%;background:none;border:0;color:inherit;text-align:left;padding:8px 10px;border-radius:10px;cursor:pointer}
-.s-day:hover{background:rgba(255,255,255,.06)}
-.s-day .top{display:flex;justify-content:space-between;font-size:13px;font-weight:600}
-.s-day .top span{color:#9cc7cd;font-weight:500}
-.s-day .bar{display:flex;height:6px;border-radius:3px;overflow:hidden;background:rgba(255,255,255,.1);margin:6px 0 4px}
-.s-day .bar i{display:block;height:100%}
-.s-day .mini{font-size:11px;color:#9cc7cd;display:flex;gap:10px}
-.c-done{background:#34a853}.c-delay{background:#f9a825}.c-pend{background:#ef5350}.c-other{background:#90a4ae}.c-all{background:#4dd0e1}
-.side-empty{color:#7fb3bb;font-size:13px;padding:6px 10px}
-.backdrop{display:none}
-@media (max-width:900px){
-  aside#side{position:fixed;left:0;top:64px;z-index:15;box-shadow:4px 0 20px rgba(0,0,0,.3)}
-  #app:not(.side-closed) .backdrop{display:block;position:fixed;inset:64px 0 0 0;background:rgba(0,0,0,.35);z-index:14}
-}
-
-.controls{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;display:grid;gap:12px}
-.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-.row label{font-size:12px;color:var(--muted);font-weight:600}
-.field{display:flex;flex-direction:column;gap:4px}
-.nq{position:relative}.nq input{padding-right:30px!important;min-width:220px}
-.nq button{position:absolute;right:6px;top:50%;transform:translateY(-50%);border:0;background:none;color:var(--muted);cursor:pointer;font-size:13px}
-.field input,.field select{padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:#fff;min-width:140px}
-.quick button{background:var(--brand-soft);color:var(--brand);border:0;border-radius:20px;padding:7px 12px;font-weight:600;cursor:pointer;font-size:13px}
-.quick button.on{background:var(--brand);color:#fff}
-#search{flex:1;min-width:180px;padding:9px 12px;border:1px solid var(--line);border-radius:8px}
-
-.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:14px 0}
-.kpi{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;cursor:pointer;transition:.15s;border-left:4px solid var(--brand)}
-.kpi.on{box-shadow:0 0 0 2px var(--brand)}
-.kpi b{display:block;font-size:24px}
-.kpi span{font-size:12px;color:var(--muted);font-weight:600}
-.kpi.k-done{border-left-color:var(--done)} .kpi.k-delay{border-left-color:var(--delay)}
-.kpi.k-pend{border-left-color:var(--pend)} .kpi.k-other{border-left-color:var(--other)}
-
-.day{margin-top:16px}
-.day-h{display:flex;justify-content:space-between;align-items:baseline;padding:6px 4px;font-weight:700;font-size:15px}
-.day-h small{color:var(--muted);font-weight:500;font-size:12px}
-.list{background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}
-.t{display:grid;grid-template-columns:70px 1fr 150px 150px 130px 92px;gap:10px;padding:11px 14px;align-items:center;border-top:1px solid var(--line)}
-.t:first-child{border-top:0}
-.t.th{background:var(--brand2);color:#fff;font-weight:600;font-size:12px}
-.t .id{color:var(--muted);font-variant-numeric:tabular-nums}
-.t .task{font-weight:500}
-.t .task small{display:block;color:var(--muted);font-weight:400;font-size:12px}
-.t .time{font-size:13px}
-.t .time.late{color:var(--pend);font-weight:600}
-.pill{display:inline-block;padding:4px 10px;border-radius:20px;font-size:12px;font-weight:600;white-space:nowrap}
-.p-done{background:var(--done-bg);color:var(--done)} .p-delay{background:var(--delay-bg);color:var(--delay)}
-.p-pend{background:var(--pend-bg);color:var(--pend)} .p-other{background:var(--other-bg);color:var(--other)}
-.open{background:var(--brand);color:#fff;text-decoration:none;text-align:center;padding:7px 10px;border-radius:8px;font-weight:600;font-size:13px}
-.open.dim{background:var(--brand-soft);color:var(--brand)}
-.lbl{display:none}
-.empty,.loading{text-align:center;color:var(--muted);padding:40px 16px}
-.spin{width:28px;height:28px;border:3px solid var(--line);border-top-color:var(--brand);border-radius:50%;animation:s 1s linear infinite;margin:0 auto 10px}
-@keyframes s{to{transform:rotate(360deg)}}
-
-@media (max-width:760px){
-  main{padding:12px}
-  .t.th{display:none}
-  .t{grid-template-columns:1fr auto;gap:6px 10px}
-  .t .id{grid-column:1;font-size:12px}
-  .t .st{grid-column:2;grid-row:1;justify-self:end}
-  .t .task{grid-column:1/-1}
-  .t .time{font-size:12px}
-  .t .lnk{grid-column:1/-1}
-  .t .open{display:block;padding:10px}
-  .lbl{display:inline;color:var(--muted)}
-  .field{flex:1}
-  .field input,.field select{min-width:0;width:100%}
-}
-</style>
-</head>
-<body>
-
-<!-- LOGIN -->
-<section id="login">
-  <form class="login-card" id="loginForm" autocomplete="on">
-    <h1>My Tasks</h1>
-    <p>My Dream Foods – team checklist</p>
-    <label for="uid">User ID</label>
-    <input id="uid" autocomplete="username" autocapitalize="none" required>
-    <label for="pwd">Password</label>
-    <input id="pwd" type="password" autocomplete="current-password" required>
-    <button class="btn" id="loginBtn" type="submit">Login</button>
-    <div class="err" id="loginErr"></div>
-  </form>
-</section>
-
-<!-- APP -->
-<section id="app" class="hidden">
-  <header>
-    <button class="menu-btn" id="menuBtn" title="Show / hide summary" type="button">☰</button>
-    <button class="avatar" id="avatar" title="Change profile photo" type="button"><span id="avInit"></span><span class="cam">📷</span></button>
-    <input type="file" id="photoInput" accept="image/*" class="hidden">
-    <h2 id="who">Tasks</h2>
-    <span id="syncInfo" class="sync"></span>
-    <button class="ghost" id="refreshBtn" title="Refresh">⟳</button>
-    <button class="ghost" id="logoutBtn">Logout</button>
-  </header>
-  <div class="layout">
-  <aside id="side">
-    <div class="profile" id="profile"></div>
-    <div class="side-sec">Summary</div>
-    <div class="side-range" id="sideRange"></div>
-    <div id="sideStatus"></div>
-    <div class="side-sec">Tasks per day</div>
-    <div id="sideDays"></div>
-  </aside>
-  <div class="backdrop" id="backdrop"></div>
-  <div class="content">
-  <main>
-    <div class="controls">
-      <div class="row quick" id="quick">
-        <button data-q="recent" class="on">Yesterday + Today</button>
-        <button data-q="today">Today</button>
-        <button data-q="yesterday">Yesterday</button>
-        <button data-q="week">This week</button>
-        <button data-q="month">This month</button>
-      </div>
-      <div class="row">
-        <div class="field"><label for="from">From</label><input type="date" id="from"></div>
-        <div class="field"><label for="to">To</label><input type="date" id="to"></div>
-        <div class="field" id="nameWrap"><label for="nameQ">Name</label>
-          <div class="nq"><input id="nameQ" list="nameList" placeholder="All staff – type a name" autocomplete="off"><button type="button" id="nameClear" title="Clear">✕</button></div>
-          <datalist id="nameList"></datalist><select id="nameSel" class="hidden"></select></div>
-      </div>
-      <div class="row"><input id="search" placeholder="Search task, Task ID or name…"></div>
-    </div>
-
-    <div class="kpis" id="kpis"></div>
-    <div id="out"></div>
-  </main>
-  </div>
-  </div>
-</section>
-
-<script>
-/* ===== CONFIG: paste your Apps Script Web App URL (ends with /exec) ===== */
-const API_URL = 'https://script.google.com/macros/s/AKfycbyMx169m4B2Jx4cUXUNqTtyR2jAykDdY-PMvU3F9UYQFMc80YdHi4_FlieFdVqf3U8/exec';
-
-const $ = id => document.getElementById(id);
-const store = {
-  get(k){ try{ return JSON.parse(localStorage.getItem(k)); }catch(e){ return null; } },
-  set(k,v){ try{ localStorage.setItem(k, JSON.stringify(v)); }catch(e){} },
-  del(k){ try{ localStorage.removeItem(k); }catch(e){} }
-};
-let S = store.get('mdfTaskSession');   // {token, role, display, names, exp}
-let TASKS = [], statusFilter = 'All', NOW = Date.now();
-
-async function api(body){
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 90000);
-  let r, txt;
-  try{
-    r = await fetch(API_URL, { method:'POST', redirect:'follow', signal: ctrl.signal,
-      headers:{'Content-Type':'text/plain;charset=utf-8'}, body: JSON.stringify(body) });
-    txt = await r.text();
-  }catch(e){
-    if (e.name === 'AbortError') throw new Error('Server took too long (90s). Check Apps Script › Executions.');
-    throw new Error('Cannot reach server. Check deployment access = "Anyone". (' + e.message + ')');
-  }finally{ clearTimeout(timer); }
-  try{ return JSON.parse(txt); }
-  catch(e){
-    if (/<html|<!DOCTYPE/i.test(txt)) throw new Error('Server returned a web page, not data. Redeploy as New version, Execute as Me, Access Anyone.');
-    throw new Error('Bad server reply: ' + txt.slice(0,120));
+/* ---------------- Web entry (POST only) ---------------- */
+function doPost(e) {
+  let out;
+  try {
+    const req = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    if (req.action === 'login')       out = TD_login_(req.userId, req.password);
+    else if (req.action === 'tasks')  out = TD_tasks_(req.token, req.from, req.to, req.name, req.fresh);
+    else if (req.action === 'photo')  { const ss = TD_session_(req.token); out = ss ? { ok: true, photo: TD_photoUrl_(ss.userId) } : { ok: false, error: 'SESSION_EXPIRED' }; }
+    else if (req.action === 'uploadPhoto') out = TD_uploadPhoto_(req.token, req.data, req.mime);
+    else if (req.action === 'logout') { CacheService.getScriptCache().remove('td_' + req.token); out = { ok: true }; }
+    else out = { ok: false, error: 'Unknown action' };
+  } catch (err) {
+    out = { ok: false, error: String(err.message || err) };
   }
+  return ContentService.createTextOutput(JSON.stringify(out))
+    .setMimeType(ContentService.MimeType.JSON);
 }
 
-/* ---------- dates ---------- */
-const pad = n => String(n).padStart(2,'0');
-const iso = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
-// Only this month can be viewed (plus yesterday on the 1st)
-function bounds(){
-  const n = new Date(), y = new Date(); y.setDate(y.getDate()-1);
-  const first = new Date(n.getFullYear(), n.getMonth(), 1), last = new Date(n.getFullYear(), n.getMonth()+1, 0);
-  return { min: iso(y < first ? y : first), max: iso(last) };
+/* ---------------- Users ---------------- */
+function TD_users_() {
+  const cache = CacheService.getScriptCache();
+  const hit = cache.get('td_users');
+  if (hit) return JSON.parse(hit);
+  const rows = TD_usersFromSheet_();
+  try { cache.put('td_users', JSON.stringify(rows), 300); } catch (e) {}   // 5 min
+  return rows;
 }
-function weekStart(){ const d = new Date(); d.setDate(d.getDate() - ((d.getDay()+6)%7)); return d; }   // Monday
-function clampMin(d){ const b = bounds().min; return iso(d) < b ? b : iso(d); }
-function setRange(q){
-  const t = new Date(); let f = new Date();
-  if (q==='recent') f.setDate(f.getDate()-1);
-  if (q==='yesterday'){ t.setDate(t.getDate()-1); f.setDate(f.getDate()-1); }
-  if (q==='week') f = weekStart();
-  if (q==='month') f.setDate(1);
-  const b = bounds();
-  $('from').min = $('to').min = b.min; $('from').max = $('to').max = b.max;
-  $('from').value = (q==='recent' || q==='yesterday') ? iso(f) : clampMin(f); $('to').value = iso(t);
-  document.querySelectorAll('#quick button').forEach(b => b.classList.toggle('on', b.dataset.q===q));
+function TD_usersFromSheet_() {
+  const ss = SpreadsheetApp.openById(TD_SHEET_ID);
+  const sh = ss.getSheets().find(s => s.getSheetId() === TD_USERS_GID);
+  if (!sh) throw new Error('Users tab not found (gid ' + TD_USERS_GID + ')');
+  return sh.getDataRange().getDisplayValues().slice(1)
+    .filter(r => String(r[TD_U.NAME]).trim() && String(r[TD_U.USER]).trim());
 }
-const fmtDay = s => new Date(s+'T00:00:00').toLocaleDateString('en-IN',{weekday:'short',day:'2-digit',month:'short',year:'numeric'});
-// "17/10/2026 20:06:24" -> "17 Oct, 8:06 pm" (same as Plan); date-only -> "17 Oct"
-function fmtActual(s){
-  s = String(s || '').trim();
-  const m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
-  if (!m) return esc(s) || '—';
-  const d = new Date(+m[3], +m[2]-1, +m[1], +(m[4]||0), +(m[5]||0), +(m[6]||0));
-  return m[4] ? fmtTime(d.getTime())
-              : d.toLocaleDateString('en-IN',{day:'2-digit',month:'short'});
-}
-const fmtTime = ms => ms ? new Date(ms).toLocaleString('en-IN',{day:'2-digit',month:'short',hour:'numeric',minute:'2-digit',hour12:true}) : '—';
-
-/* ---------- status ---------- */
-function cls(st){
-  const s = String(st||'').trim().toLowerCase().replace(/\s+/g,' ');
-  if (s.includes('delay')) return 'delay';
-  if (s==='done' || s==='completed' || s==='yes') return 'done';
-  if (s==='pending' || s==='not done' || s==='' ) return 'pend';
-  return 'other';
-}
-const ORDER = ['Pending','Done but Delay','Done'];
-const CATS = ['pend','done','delay','other'];
-// statusFilter: 'All' | a category (pend/done/delay/other, from left panel) | exact status text (from top cards)
-const matchStatus = t => statusFilter==='All'
-  || (CATS.includes(statusFilter) ? cls(t.status)===statusFilter : String(t.status).trim()===statusFilter);
-
-/* ---------- auth ---------- */
-$('loginForm').addEventListener('submit', async e => {
-  e.preventDefault();
-  $('loginErr').textContent = ''; $('loginBtn').disabled = true; $('loginBtn').textContent = 'Checking…';
-  try{
-    const r = await api({ action:'login', userId:$('uid').value, password:$('pwd').value });
-    if (!r.ok) throw new Error(r.error);
-    const old = store.get('mdfTaskSession');
-    S = { token:r.token, role:r.role, display:r.display, names:r.names, userId:r.userId,
-          photo: (old && old.userId===r.userId && old.photo) || '', desig:r.designation||'', dept:r.department||'', company:r.company||'', exp:Date.now()+6*3600e3 };
-    store.set('mdfTaskSession', S);
-    DAYS = {}; DAY_AT = {};
-    if (r.recent) putDays(r.recentFrom, r.recentTo, r.recent, Date.now(), r.serverNow);
-    startApp();
-  }catch(err){ $('loginErr').textContent = err.message || 'Login failed'; }
-  $('loginBtn').disabled = false; $('loginBtn').textContent = 'Login';
-});
-
-function logout(msg){
-  if (S) api({ action:'logout', token:S.token }).catch(()=>{});
-  S = null; store.del('mdfTaskSession'); DAYS = {}; DAY_AT = {}; clearInterval(liveTimer);
-  $('app').classList.add('hidden'); $('login').classList.remove('hidden');
-  $('pwd').value = ''; $('loginErr').textContent = msg || '';
-}
-$('logoutBtn').onclick = () => logout();
-
-function startApp(){
-  $('login').classList.add('hidden'); $('app').classList.remove('hidden');
-  $('who').innerHTML = `${esc(S.display)} <small>· ${esc(S.desig || S.role)}</small>`;
-  renderProfile();
-  showAvatar();
-  // Name filter (admin): type-to-search box, filters instantly on the loaded tasks
-  $('nameQ').value = '';
-  $('nameList').innerHTML = '';
-  if (S.role==='Admin'){ syncNames(S.names.map(n => ({name:n}))); $('nameWrap').classList.remove('hidden'); }
-  else $('nameWrap').classList.add('hidden');
-  setRange('recent');
-  if (!Object.keys(DAYS).length) restoreDays();          // reopened page: show last saved copy at once
-  render();
-  const y = new Date(); y.setDate(y.getDate()-1);
-  const fromLogin = DAY_AT[iso(new Date())] > 1;          // login reply already brought yesterday + today
-  (fromLogin ? Promise.resolve() : fetchDays(iso(y), iso(new Date())))
-    .then(() => fetchDays(clampMin(weekStart()), iso(new Date()), { silent: true }))   // rest of the week, quietly
-    .catch(() => {});
-  loadPhoto();                                            // photo last – never blocks
-  startLive();
+function TD_isActive_(r) {
+  return String(r[TD_U.ACTIVE]).trim().toLowerCase() !== 'inactive';
 }
 
-/* ---------- data ----------
- * DAYS keeps tasks per date. Screens are drawn from DAYS, so replies can arrive in any order.
- */
-let DAYS = {}, DAY_AT = {}, liveTimer = null, lastFresh = 0, inFlight = 0;
-const normTask = t => { const c = cls(t.status); return {...t, status: ({pend:'Pending', done:'Done', delay:'Done but Delay'})[c] || String(t.status).trim()}; };
-function datesBetween(f, t){ const out = []; for (let d = new Date(f+'T00:00:00'); iso(d) <= t; d.setDate(d.getDate()+1)) out.push(iso(d)); return out; }
-function putDays(from, to, tasks, startedAt, serverNow){
-  const by = {}; datesBetween(from, to).forEach(d => by[d] = []);
-  tasks.forEach(t => { if (by[t.date]) by[t.date].push(normTask(t)); });
-  Object.keys(by).forEach(d => { if (!DAY_AT[d] || startedAt >= DAY_AT[d]) { DAYS[d] = by[d]; DAY_AT[d] = startedAt; } });
-  if (serverNow) NOW = serverNow;
-  if (S && S.role==='Admin') syncNames(tasks);
-  saveDays();
+/* ---------------- Auth ---------------- */
+function TD_login_(userId, password) {
+  userId = String(userId || '').trim().toLowerCase();
+  password = String(password || '').trim();
+  if (!userId || !password) return { ok: false, error: 'Enter User ID and Password' };
+
+  const rows = TD_users_();
+
+  // Fixed admin login
+  if (userId === TD_ADMIN_LOGIN.user.toLowerCase() && password === TD_ADMIN_LOGIN.pass) {
+    const token = Utilities.getUuid();
+    CacheService.getScriptCache().put('td_' + token,
+      JSON.stringify({ userId, role: 'Admin', names: ['Admin'] }), TD_SESSION_SEC);
+    const allNames = [...new Set(rows.map(r => String(r[TD_U.NAME]).trim()).filter(Boolean))].sort();
+    return Object.assign({ ok: true, token, role: 'Admin', display: 'Admin', names: allNames, userId,
+             designation: 'Administrator', department: 'All tasks', company: '' }, TD_recentFor_(token));
+  }
+
+  const u = rows.find(r => String(r[TD_U.USER]).trim().toLowerCase() === userId);
+  if (!u || String(u[TD_U.PASS]).trim() !== password) return { ok: false, error: 'Invalid User ID or Password' };
+  if (!TD_isActive_(u)) return { ok: false, error: 'Your account is inactive' };
+
+  const isAdmin = TD_ADMIN_USERS.map(x => x.toLowerCase()).indexOf(userId) > -1;
+  const role  = isAdmin ? 'Admin' : 'User';
+  const names = [String(u[TD_U.NAME]).trim()];
+  const token = Utilities.getUuid();
+  const email = String(u[TD_U.EMAIL] || '').trim().toLowerCase();
+  CacheService.getScriptCache().put('td_' + token, JSON.stringify({ userId, role, names, email }), TD_SESSION_SEC);
+
+  // Admin dropdown = active users only
+  const activeNames = [...new Set(rows.filter(TD_isActive_).map(r => String(r[TD_U.NAME]).trim()))].sort();
+  return { ok: true, token, role, display: names[0], names: isAdmin ? activeNames : names,
+           userId,
+           designation: String(u[TD_U.DESIG] || '').trim(), department: String(u[TD_U.DEPT] || '').trim(),
+           company: String(u[TD_U.COMPANY] || '').trim(), ...TD_recentFor_(token) };
 }
-function saveDays(){   // keep yesterday + today in the browser for an instant next open
-  if (!S) return;
-  const y = new Date(); y.setDate(y.getDate()-1);
-  const keep = {}; [iso(y), iso(new Date())].forEach(d => { if (DAYS[d]) keep[d] = DAYS[d]; });
-  store.set('mdfDays_' + S.userId, { at: Date.now(), days: keep });
+
+// Yesterday + today tasks, sent with the login reply so they show at once
+function TD_recentFor_(token) {
+  try {
+    const k = ms => Utilities.formatDate(new Date(Date.now() + ms), 'Asia/Kolkata', 'yyyy-MM-dd');
+    const r = TD_tasks_(token, k(-864e5), k(0), '', false, true);   // cache only – login never reads the sheet
+    if (r.ok && r.partial) return {};
+    return r.ok ? { recent: r.tasks, recentFrom: k(-864e5), recentTo: k(0), serverNow: r.serverNow } : {};
+  } catch (e) { return {}; }
 }
-function restoreDays(){
-  const c = S && store.get('mdfDays_' + S.userId);
-  if (c && c.days && Date.now() - c.at < 12*3600e3) Object.keys(c.days).forEach(d => { DAYS[d] = c.days[d]; DAY_AT[d] = 1; });
+
+// Allowed dates: from the 1st of this month (or yesterday, on the 1st) to the end of this month
+function TD_monthBounds_() {
+  const now = new Date();
+  const y = +Utilities.formatDate(now, 'Asia/Kolkata', 'yyyy'), m = +Utilities.formatDate(now, 'Asia/Kolkata', 'MM');
+  const yday = +Utilities.formatDate(new Date(Date.now() - 864e5), 'Asia/Kolkata', 'yyyyMMdd');
+  const first = y * 10000 + m * 100 + 1;
+  const last = y * 10000 + m * 100 + new Date(y, m, 0).getDate();
+  return { min: Math.min(first, yday), max: last };
 }
-function setSync(txt){ $('syncInfo').textContent = txt; }
-async function fetchDays(from, to, opt = {}){
-  const startedAt = Date.now();
-  inFlight++; setSync('Updating…');
-  try{
-    const r = await api({ action:'tasks', token:S.token, from, to, name:'', fresh: !!opt.fresh });
-    if (!r.ok){
-      if (r.error==='SESSION_EXPIRED'){ logout('Session expired, please login again.'); return; }
-      throw new Error(r.error);
+
+function TD_session_(token) {
+  const s = token && CacheService.getScriptCache().get('td_' + token);
+  return s ? JSON.parse(s) : null;
+}
+
+/* ---------------- Tasks ---------------- */
+function TD_tasks_(token, from, to, nameFilter, fresh, cacheOnly) {
+  const s = TD_session_(token);
+  if (!s) return { ok: false, error: 'SESSION_EXPIRED' };
+
+  const fromKey = TD_isoKey_(from), toKey = TD_isoKey_(to);
+  if (!fromKey || !toKey || fromKey > toKey) return { ok: false, error: 'Invalid date range' };
+  const mb = TD_monthBounds_();
+  if (fromKey < mb.min || toKey > mb.max) return { ok: false, error: 'Only current month dates are available' };
+
+  // Admin: chosen name, or EVERY task in Master (allow = null). User: only own name.
+  let allowed = null;
+  if (s.role === 'Admin') { if (nameFilter) allowed = [nameFilter]; }
+  else allowed = s.names;
+  const allow = allowed ? new Set(allowed.map(TD_norm_)) : null;
+
+  const C = TD_C, tasks = [];
+  const days = TD_getDays_(fromKey, toKey, fresh, cacheOnly);
+  if (days === null) return { ok: true, partial: true, tasks: [] };
+  days.forEach(t => {
+    const name = String(t.name).trim();
+    if (!name) return;
+    if (allow) {
+      const byName  = TD_nameParts_(name).some(n => allow.has(n));            // handles "Karuna / Neha"
+      const byEmail = s.role !== 'Admin' && s.email &&
+                      String(t.email || '').toLowerCase().split(/[\s,;\/]+/).includes(s.email);
+      if (!byName && !byEmail) return;
     }
-    putDays(from, to, r.tasks, startedAt, r.serverNow);
-    render();
-  }catch(err){
-    if (!opt.silent) toast('⚠ ' + (err.message || 'Could not load tasks'));
-    throw err;
-  }finally{
-    inFlight--;
-    setSync(inFlight ? 'Updating…' : 'Updated ' + new Date().toLocaleTimeString('en-IN',{hour:'numeric',minute:'2-digit'}));
-  }
-}
-// Called when the date range changes: draw what we have, fetch only the missing days
-function load(fresh){
-  const from = $('from').value, to = $('to').value;
-  if (!from || !to) return;
-  if (from > to){ $('kpis').innerHTML=''; $('out').innerHTML = '<div class="empty">⚠ From date is after To date.</div>'; return; }
-  const b = bounds();
-  if (from < b.min || to > b.max){ $('kpis').innerHTML=''; $('out').innerHTML = '<div class="empty">⚠ Only this month can be viewed.</div>'; return; }
-  const missing = datesBetween(from, to).filter(d => !DAYS[d]);
-  render();
-  if (fresh) return fetchDays(from, to, { fresh: true }).catch(() => {});
-  if (missing.length) fetchDays(missing[0], missing[missing.length-1]).catch(() => {});
-}
-// Live status: re-check yesterday + today every minute, and right after coming back to the tab
-function refreshRecent(fresh){
-  if (!S) return;
-  const y = new Date(); y.setDate(y.getDate()-1);
-  fetchDays(iso(y), iso(new Date()), { fresh, silent: true }).catch(() => {});
-}
-function startLive(){
-  clearInterval(liveTimer);
-  liveTimer = setInterval(() => { if (!document.hidden) refreshRecent(false); }, 60000);
-}
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden || !S) return;
-  const fresh = Date.now() - lastFresh > 20000;           // back from filling a form -> check now
-  if (fresh) lastFresh = Date.now();
-  refreshRecent(fresh);
-});
-async function loadPhoto(){
-  try{
-    const r = await api({ action:'photo', token:S.token });
-    if (r.ok && r.photo !== S.photo){ S.photo = r.photo || ''; store.set('mdfTaskSession', S); showAvatar(); renderProfile(); }
-  }catch(e){}
+    tasks.push({ date: t.date, id: t.id, name, dept: t.dept, freq: t.freq, task: t.task,
+                 planMs: t.planMs, actual: t.actual, status: t.status, link: t.link });
+  });
+  return { ok: true, tasks, serverNow: Date.now() };
 }
 
-// Admin: keep the Name suggestions list up to date with names in the data
-function syncNames(tasks){
-  const dl = $('nameList'), have = new Set([...dl.options].map(o => o.value));
-  const add = [...new Set(tasks.map(t => t.name))].filter(n => n && !have.has(n));
-  if (!add.length) return;
-  const all = [...have, ...add].sort((a,b) => a.localeCompare(b));
-  dl.innerHTML = all.map(n => `<option value="${esc(n)}"></option>`).join('');
+/* ---------------- Fast day cache ----------------
+ * Each day's tasks are kept in CacheService (gzipped). A time trigger (TD_refreshCache, every 5 min)
+ * keeps today/yesterday/tomorrow fresh and fills older days. Requests read the cache; only days
+ * missing from the cache are read from the sheet (and then cached).
+ */
+const TD_CACHE_TTL  = 21600;   // 6 h (CacheService max)
+const TD_CHUNK_SIZE = 90000;   // chars per cache item (limit 100 KB)
+const TD_RECENT_MAX_AGE = 60 * 1000;       // today/yesterday never older than 1 min (live status)
+
+function TD_rowToTask_(r, k) {
+  const plan = TD_parseDT_(r[TD_C.PLAN_DT]);
+  return { date: TD_keyToIso_(k), id: r[TD_C.ID], name: String(r[TD_C.NAME]).trim(), email: r[TD_C.EMAIL],
+           dept: r[TD_C.DEPT], freq: r[TD_C.FREQ], task: r[TD_C.TASK], planMs: plan ? plan.getTime() : null,
+           actual: r[TD_C.ACT_DT] || r[TD_C.ACTUAL] || '', status: TD_statusOf_(r), link: r[TD_C.LINK] };
 }
-function render(){
-  const from = $('from').value, to = $('to').value;
-  const want = from && to && from <= to ? datesBetween(from, to) : [];
-  TASKS = [].concat(...want.map(d => DAYS[d] || []));
-  if (want.length && !want.some(d => DAYS[d])){
-    $('kpis').innerHTML = ''; renderSide([]);
-    $('out').innerHTML = '<div class="loading"><div class="spin"></div>Loading tasks…</div>'; return;
-  }
-  const q = $('search').value.trim().toLowerCase();
-  const nq = (S.role==='Admin' ? $('nameQ').value : '').trim().toLowerCase();
-  const base = TASKS.filter(t =>
-    (!nq || String(t.name).toLowerCase().includes(nq)) &&
-    (!q || String(t.task).toLowerCase().includes(q) || String(t.id).includes(q) || String(t.name).toLowerCase().includes(q)));
 
-  // KPI / status chips
-  const counts = {};
-  base.forEach(t => { const k = String(t.status).trim(); counts[k] = (counts[k]||0)+1; });
-  const keys = [...new Set([...ORDER.filter(k=>counts[k]), ...Object.keys(counts)])];
-  if (statusFilter!=='All' && !CATS.includes(statusFilter) && !counts[statusFilter]) statusFilter = 'All';
-  $('kpis').innerHTML = [`<div class="kpi ${statusFilter==='All'?'on':''}" data-s="All"><b>${base.length}</b><span>All tasks</span></div>`]
-    .concat(keys.map(k => `<div class="kpi k-${cls(k)} ${statusFilter===k?'on':''}" data-s="${k}"><b>${counts[k]}</b><span>${k}</span></div>`)).join('');
-  document.querySelectorAll('.kpi').forEach(el => el.onclick = () => { statusFilter = el.dataset.s; render(); });
+function TD_putDay_(cache, k, list) {
+  const z = Utilities.base64Encode(Utilities.gzip(Utilities.newBlob(JSON.stringify(list), 'application/json')).getBytes());
+  const parts = {}; let n = 0;
+  for (let i = 0; i < z.length; i += TD_CHUNK_SIZE) parts['tdd_' + k + '_' + (n++)] = z.slice(i, i + TD_CHUNK_SIZE);
+  parts['tdd_' + k] = n + '|' + Date.now();          // chunk count | time cached
+  cache.putAll(parts, TD_CACHE_TTL);
+}
 
-  renderSide(base);
-  const list = base.filter(matchStatus);
-  if (!list.length){ $('out').innerHTML = '<div class="empty">No tasks for this selection.</div>'; return; }
+function TD_readDay_(cache, k, maxAgeMs) {
+  const head = cache.get('tdd_' + k);
+  if (head === null) return null;                     // not cached
+  const [n, at] = String(head).split('|');
+  if (maxAgeMs && Date.now() - (+at || 0) > maxAgeMs) return null;   // too old -> re-read
+  if (+n === 0) return [];
+  const keys = []; for (let i = 0; i < +n; i++) keys.push('tdd_' + k + '_' + i);
+  const got = cache.getAll(keys);
+  if (keys.some(x => got[x] == null)) return null;    // a chunk expired
+  const z = keys.map(x => got[x]).join('');
+  const blob = Utilities.newBlob(Utilities.base64Decode(z), 'application/x-gzip');
+  return JSON.parse(Utilities.ungzip(blob).getDataAsString());
+}
 
-  // group datewise (latest first), pending first inside a day, then by plan time
+// Reads days [fromKey..toKey] from the sheet, caches each day, returns {key: tasks[]}
+function TD_loadDaysFromSheet_(fromKey, toKey, cache, freshIndex) {
   const byDay = {};
-  list.forEach(t => (byDay[t.date] = byDay[t.date] || []).push(t));
-  const showName = S.role==='Admin' || S.names.length>1;
-  $('out').innerHTML = Object.keys(byDay).sort().reverse().map(d => {
-    const rows = byDay[d].sort((a,b) => (cls(a.status)==='pend'?0:1)-(cls(b.status)==='pend'?0:1) || (a.planMs||0)-(b.planMs||0));
-    const pend = rows.filter(t => cls(t.status)==='pend').length;
-    return `<div class="day" id="day-${d}">
-      <div class="day-h">${fmtDay(d)} <small>${rows.length} tasks · ${pend} pending</small></div>
-      <div class="list">
-        <div class="t th"><div>Task ID</div><div>Task</div><div>Plan</div><div>Actual</div><div>Status</div><div>Form</div></div>
-        ${rows.map(t => {
-          const c = cls(t.status), late = c==='pend' && t.planMs && t.planMs < NOW;
-          return `<div class="t">
-            <div class="id">#${t.id}</div>
-            <div class="task">${esc(t.task)}${showName?`<small>${esc(t.name)} · ${esc(t.dept||'')}</small>`:''}</div>
-            <div class="time ${late?'late':''}"><span class="lbl">Plan: </span>${fmtTime(t.planMs)}${late?' ⏰':''}</div>
-            <div class="time"><span class="lbl">Actual: </span>${fmtActual(t.actual)}</div>
-            <div class="st"><span class="pill p-${c}">${esc(t.status)}</span></div>
-            <div class="lnk">${t.link ? `<a class="open ${c==='pend'?'':'dim'}" href="${esc(t.link)}" target="_blank" rel="noopener">${c==='pend'?'Fill Form':'Open'}</a>` : ''}</div>
-          </div>`;
-        }).join('')}
-      </div></div>`;
-  }).join('');
-}
-const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-
-/* ---------- events ---------- */
-document.querySelectorAll('#quick button').forEach(b => b.onclick = () => { setRange(b.dataset.q); load(); });
-let dateTimer;
-['from','to'].forEach(id => $(id).onchange = () => {
-  document.querySelectorAll('#quick button').forEach(b=>b.classList.remove('on'));
-  clearTimeout(dateTimer); dateTimer = setTimeout(load, 700);   // wait till both dates are picked
-});
-$('nameQ').oninput = render;
-$('nameClear').onclick = () => { $('nameQ').value = ''; render(); $('nameQ').focus(); };
-$('refreshBtn').onclick = () => { lastFresh = Date.now(); load(true); };
-$('search').oninput = render;
-
-/* ---------- profile card ---------- */
-function renderProfile(){
-  const ph = S.photo ? `style="background-image:url('${S.photo}')"` : '';
-  const ini = S.photo ? '' : esc((S.display||'?').trim().charAt(0).toUpperCase());
-  $('profile').innerHTML = `<div class="pic" id="profPic" title="Change profile photo" ${ph}>${ini}<span class="cam">📷</span></div>
-    <div>
-    ${S.desig ? `<div class="dg">${esc(S.desig)}</div>` : ''}
-    ${S.dept ? `<div class="dp">${esc(S.dept)}</div>` : ''}
-    ${S.company ? `<div class="dp">🏢 ${esc(S.company)}</div>` : ''}</div>`;
-  $('profPic').onclick = () => $('photoInput').click();
-}
-
-/* ---------- sidebar ---------- */
-function renderSide(base){
-  const f = $('from').value, t = $('to').value;
-  $('sideRange').textContent = f===t ? fmtDay(f) : `${fmtDay(f)} → ${fmtDay(t)}`;
-  const n = { all: base.length, pend:0, done:0, delay:0, other:0 };
-  base.forEach(x => n[cls(x.status)]++);
-  const items = [
-    ['All',   'Total Tasks', n.all,   'c-all'],
-    ['pend',  'Pending',     n.pend,  'c-pend'],
-    ['done',  'Done',        n.done,  'c-done'],
-    ['delay', 'Delayed',     n.delay, 'c-delay']
-  ];
-  if (n.other) items.push(['other', 'Holiday / Absent / Other', n.other, 'c-other']);
-  const isOn = k => statusFilter===k;
-  $('sideStatus').innerHTML = items.map(([k,l,v,c]) =>
-    `<button class="s-item ${isOn(k)?'on':''}" data-k="${k}"><span class="dot ${c}"></span><span class="lbl2">${l}</span><b>${v}</b></button>`).join('');
-  $('sideStatus').querySelectorAll('.s-item').forEach(b => b.onclick = () => {
-    const k = b.dataset.k;
-    statusFilter = (statusFilter===k && k!=='All') ? 'All' : k;
-    render(); closeSideOnMobile();
+  for (let k = fromKey; k <= toKey; k = TD_nextKey_(k)) byDay[k] = [];
+  TD_readBlock_(fromKey, toKey, !!freshIndex).forEach(r => {
+    const k = TD_sheetKey_(r[TD_C.PLANNED]);
+    if (byDay[k] && String(r[TD_C.NAME]).trim()) byDay[k].push(TD_rowToTask_(r, k));
   });
+  Object.keys(byDay).forEach(k => TD_putDay_(cache, k, byDay[k]));
+  return byDay;
+}
 
-  const byDay = {};
-  base.forEach(x => { const d = byDay[x.date] = byDay[x.date] || {all:0,pend:0,done:0,delay:0,other:0}; d.all++; d[cls(x.status)]++; });
-  const days = Object.keys(byDay).sort().reverse();
-  $('sideDays').innerHTML = days.length ? days.map(d => {
-    const v = byDay[d], w = k => (v[k] / v.all * 100).toFixed(1) + '%';
-    return `<button class="s-day" data-d="${d}">
-      <div class="top">${new Date(d+'T00:00:00').toLocaleDateString('en-IN',{weekday:'short',day:'2-digit',month:'short'})}<span>${v.all} tasks</span></div>
-      <div class="bar"><i class="c-done" style="width:${w('done')}"></i><i class="c-delay" style="width:${w('delay')}"></i><i class="c-pend" style="width:${w('pend')}"></i><i class="c-other" style="width:${w('other')}"></i></div>
-      <div class="mini"><span>✔ ${v.done}</span><span>⏱ ${v.delay}</span><span>● ${v.pend} pending</span></div>
-    </button>`;
-  }).join('') : '<div class="side-empty">No tasks</div>';
-  $('sideDays').querySelectorAll('.s-day').forEach(b => b.onclick = () => {
-    if (statusFilter!=='All' && !document.getElementById('day-'+b.dataset.d)){ statusFilter='All'; render(); }
-    const el = document.getElementById('day-'+b.dataset.d);
-    if (el) window.scrollTo({ top: el.getBoundingClientRect().top + window.scrollY - 76, behavior:'smooth' });
-    closeSideOnMobile();
-  });
+function TD_getDays_(fromKey, toKey, fresh, cacheOnly) {
+  const cache = CacheService.getScriptCache();
+  const today = +Utilities.formatDate(new Date(), 'Asia/Kolkata', 'yyyyMMdd');
+  const yday  = +Utilities.formatDate(new Date(Date.now() - 864e5), 'Asia/Kolkata', 'yyyyMMdd');
+  const out = [], missing = [];
+  for (let k = fromKey; k <= toKey; k = TD_nextKey_(k)) {
+    // Recent days (yesterday onward): ⟳ re-reads now; otherwise re-read if cached > 5 min ago
+    const list = (fresh && k >= yday) ? null : TD_readDay_(cache, k, (k >= yday && !cacheOnly) ? TD_RECENT_MAX_AGE : 0);
+    if (list) list.forEach(t => out.push(t)); else missing.push(k);
+  }
+  if (cacheOnly && missing.length) return null;        // not cached -> caller loads it separately
+  if (missing.length) {
+    // Only one request re-reads the sheet at a time; others get the slightly older copy meanwhile
+    const lock = LockService.getScriptLock();
+    const stale = missing.map(k => TD_readDay_(cache, k, 0));
+    if (stale.every(x => x) && !lock.tryLock(100)) {
+      stale.forEach(l => l.forEach(t => out.push(t)));
+      return out;
+    }
+    if (!stale.every(x => x)) lock.tryLock(20000);
+    try {
+      const got = TD_loadDaysFromSheet_(missing[0], missing[missing.length - 1], cache);
+      missing.forEach(k => (got[k] || []).forEach(t => out.push(t)));
+    } finally { try { lock.releaseLock(); } catch (e) {} }
+  }
+  return out;
 }
-const isMobile = () => window.matchMedia('(max-width:900px)').matches;
-function setSide(open){
-  $('app').classList.toggle('side-closed', !open);
-  if (!isMobile()) store.set('mdfSideOpen', open);
-}
-function closeSideOnMobile(){ if (isMobile()) setSide(false); }
-$('menuBtn').onclick = () => setSide($('app').classList.contains('side-closed'));
-$('backdrop').onclick = () => setSide(false);
-setSide(isMobile() ? false : store.get('mdfSideOpen') !== false);
 
-/* ---------- profile photo ---------- */
-function showAvatar(){
-  const a = $('avatar');
-  if (S.photo){ a.style.backgroundImage = `url("${S.photo}")`; $('avInit').textContent = ''; }
-  else { a.style.backgroundImage = ''; $('avInit').textContent = (S.display||'?').trim().charAt(0).toUpperCase(); }
+function TD_nextKey_(k) {
+  const d = TD_toDate_(k); d.setDate(d.getDate() + 1);
+  return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate();
 }
-function toast(msg){
-  const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg;
-  document.body.appendChild(t); setTimeout(() => t.remove(), 3500);
-}
-// Resize to max 400px square-ish JPEG in the browser (keeps upload small & fast)
-function resizeImage(file, max = 400){
-  return new Promise((res, rej) => {
-    const img = new Image(), url = URL.createObjectURL(file);
-    img.onload = () => {
-      const sc = Math.min(1, max / Math.max(img.width, img.height));
-      const c = document.createElement('canvas');
-      c.width = Math.round(img.width * sc); c.height = Math.round(img.height * sc);
-      const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0,0,c.width,c.height);
-      ctx.drawImage(img, 0, 0, c.width, c.height);
-      URL.revokeObjectURL(url); res(c.toDataURL('image/jpeg', 0.85));
-    };
-    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('Could not read this image')); };
-    img.src = url;
-  });
-}
-$('avatar').onclick = () => $('photoInput').click();
-$('photoInput').onchange = async e => {
-  const f = e.target.files[0]; e.target.value = '';
-  if (!f) return;
-  if (!f.type.startsWith('image/')) return toast('Please choose a photo');
-  const a = $('avatar'); a.classList.add('busy'); toast('Uploading photo…');
-  try{
-    const data = await resizeImage(f);
-    const r = await api({ action:'uploadPhoto', token:S.token, data, mime:'image/jpeg' });
-    if (!r.ok){ if (r.error==='SESSION_EXPIRED') return logout('Session expired, please login again.'); throw new Error(r.error); }
-    S.photo = r.photo; store.set('mdfTaskSession', S); showAvatar(); renderProfile(); toast('Profile photo updated ✓');
-  }catch(err){ toast('⚠ ' + (err.message || 'Upload failed')); }
-  a.classList.remove('busy');
-};
 
-/* ---------- boot ---------- */
-if (S && S.token && S.exp > Date.now()) startApp(); else logout();
-</script>
-</body>
-</html>
+// Time trigger: every 5 min. Refreshes yesterday..tomorrow; once an hour refills the last 35 days.
+function TD_refreshCache() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(1000)) return;
+  try {
+    const cache = CacheService.getScriptCache();
+    const key = ms => +Utilities.formatDate(new Date(Date.now() + ms), 'Asia/Kolkata', 'yyyyMMdd');
+    TD_loadDaysFromSheet_(key(-864e5), key(864e5), cache, true);   // rebuild date index in background
+    const props = PropertiesService.getScriptProperties();
+    if (Date.now() - +(props.getProperty('TD_FULL_AT') || 0) > 3600e3) {
+      const mb = TD_monthBounds_();
+      const twoAgo = key(-2 * 864e5);
+      if (mb.min <= twoAgo) TD_loadDaysFromSheet_(mb.min, twoAgo, cache);              // rest of this month
+      props.setProperty('TD_FULL_AT', String(Date.now()));
+    }
+  } finally { lock.releaseLock(); }
+}
+
+// Run ONCE from the editor: creates the 5-minute trigger and fills the cache now.
+function TD_setupCache() {
+  ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === 'TD_refreshCache')
+    .forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('TD_refreshCache').timeBased().everyMinutes(5).create();
+  PropertiesService.getScriptProperties().deleteProperty('TD_FULL_AT');
+  const t0 = Date.now();
+  TD_refreshCache();
+  Logger.log('Cache filled in %s s. Trigger set: every 5 minutes.', ((Date.now() - t0) / 1000).toFixed(1));
+}
+
+// Status priority:
+// 1) Check Status (col U) if filled
+// 2) Actual filled (col S "Final Result" or col H) -> Done / Done but Delay by comparing with Plan (col R)
+// 3) Status col I if it is something other than Pending (Holiday, Absent…)
+// 4) Pending
+function TD_statusOf_(r) {
+  const chk = String(r[TD_C.CHECK]).trim();
+  if (chk) return chk;
+  const actTxt = String(r[TD_C.ACT_DT] || r[TD_C.ACTUAL] || '').trim();
+  if (actTxt) {
+    const act = TD_parseDT_(actTxt), plan = TD_parseDT_(r[TD_C.PLAN_DT]);
+    if (act && plan) return act.getTime() > plan.getTime() ? 'Done but Delay' : 'Done';
+    return 'Done';
+  }
+  const st = String(r[TD_C.STATUS]).trim();
+  if (/^done$/i.test(st)) return 'Done';
+  if (st && st.toLowerCase() !== 'pending') return st;
+  return 'Pending';
+}
+
+// Date index: one read of the Planned column -> {yyyymmdd: [firstRow, lastRow]}, cached 10 min.
+// Then only the rows between the first and last row of the chosen dates are read.
+function TD_dayIndex_(sh, fresh) {
+  const cache = CacheService.getScriptCache();
+  const last = sh.getLastRow();
+  const key = 'td_idx3';
+  const hit = !fresh && cache.get(key);
+  if (hit) { const o = JSON.parse(hit); if (o.last === last) return o.idx; }   // same row count -> reuse
+  // Display text (same as the task filter) – avoids script/sheet time-zone shifting dates by a day
+  const g = sh.getRange(2, TD_C.PLANNED + 1, Math.max(last - 1, 1), 1).getDisplayValues();
+  const idx = {};
+  for (let i = 0; i < g.length; i++) {
+    const k = TD_sheetKey_(g[i][0]);
+    if (!k) continue;
+    const r = i + 2;
+    if (!idx[k]) idx[k] = [r, r]; else { if (r < idx[k][0]) idx[k][0] = r; if (r > idx[k][1]) idx[k][1] = r; }
+  }
+  try { cache.put(key, JSON.stringify({ last, idx }), TD_CACHE_TTL); } catch (e) {}
+  return idx;
+}
+
+function TD_readBlock_(fromKey, toKey, fresh) {
+  const sh = SpreadsheetApp.openById(TD_SHEET_ID).getSheetByName(TD_MASTER_TAB);
+  if (sh.getLastRow() < 2) return [];
+  const span = idx => {
+    let lo = Infinity, hi = -1;
+    Object.keys(idx).forEach(k => {
+      k = +k;
+      if (k >= fromKey && k <= toKey) { lo = Math.min(lo, idx[k][0]); hi = Math.max(hi, idx[k][1]); }
+    });
+    return [lo, hi];
+  };
+  const read = ([lo, hi]) => hi < 0 ? [] : sh.getRange(lo, 1, hi - lo + 1, TD_C.DIFF + 1).getDisplayValues();
+  const inRange = rows => rows.some(r => { const k = TD_sheetKey_(r[TD_C.PLANNED]); return k >= fromKey && k <= toKey; });
+
+  let rows = read(span(TD_dayIndex_(sh, fresh)));
+  const today = +Utilities.formatDate(new Date(), 'Asia/Kolkata', 'yyyyMMdd');
+  if (!fresh && fromKey <= today && !inRange(rows)) rows = read(span(TD_dayIndex_(sh, true)));   // stale index -> rebuild once
+  return rows;                                                                 // filtered by date in TD_tasks_
+}
+
+// "Karuna / Neha", "A, B", "A & B" -> ['karuna / neha', 'karuna', 'neha']
+function TD_nameParts_(n) {
+  const full = TD_norm_(n);
+  return [full, ...full.split(/\s*(?:\/|,|&|\+)\s*/).filter(Boolean)];
+}
+function TD_norm_(n) { return String(n || '').trim().toLowerCase().replace(/\s+/g, ' '); }
+
+/* ---------------- Date helpers ---------------- */
+function TD_sheetKey_(s) {
+  const m = String(s).match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  return m ? (+m[3]) * 10000 + (+m[2]) * 100 + (+m[1]) : 0;
+}
+function TD_isoKey_(s) {
+  const m = String(s || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? (+m[1]) * 10000 + (+m[2]) * 100 + (+m[3]) : 0;
+}
+function TD_keyToIso_(k) { const s = String(k); return s.slice(0,4) + '-' + s.slice(4,6) + '-' + s.slice(6,8); }
+function TD_toDate_(k) { return new Date(Math.floor(k / 10000), Math.floor(k / 100) % 100 - 1, k % 100); }
+function TD_parseDT_(s) {
+  const m = String(s).match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+  if (!m) return null;
+  return new Date(`${m[3]}-${m[2].padStart(2,'0')}-${m[1].padStart(2,'0')}T${m[4].padStart(2,'0')}:${m[5]}:${m[6]||'00'}+05:30`);
+}
+
+/* ---------------- Quick test (run from editor, check Logs) ---------------- */
+function TD_test() {
+  const rows = TD_users_();
+  Logger.log('Users: %s total, %s active', rows.length, rows.filter(TD_isActive_).length);
+}
+
+// Simulates the website's login + today's tasks. Put a real User/Password below, run, check Logs.
+function TD_testLogin() {
+  const USER = 'ajay', PASS = '1234';   // <-- change
+  const t0 = Date.now();
+  const fake = p => ({ postData: { contents: JSON.stringify(p) } });
+  const login = JSON.parse(doPost(fake({ action:'login', userId:USER, password:PASS })).getContent());
+  Logger.log('LOGIN (%s ms): %s', Date.now() - t0, JSON.stringify(login).slice(0, 300));
+  if (!login.ok) return;
+  const today = Utilities.formatDate(new Date(), 'Asia/Kolkata', 'yyyy-MM-dd');
+  const t1 = Date.now();
+  const res = JSON.parse(doPost(fake({ action:'tasks', token:login.token, from:today, to:today, name:'' })).getContent());
+  Logger.log('TASKS (%s ms): ok=%s count=%s err=%s', Date.now() - t1, res.ok, res.tasks && res.tasks.length, res.error);
+}
+
+// Times the 12–17 Oct case directly in the editor (no login needed). Check Logs.
+function TD_testRange() {
+  const from = 20261012, to = 20261017;
+  const t0 = Date.now();
+  const sh = SpreadsheetApp.openById(TD_SHEET_ID).getSheetByName(TD_MASTER_TAB);
+  const idx = TD_dayIndex_(sh, true);
+  Logger.log('Index built in %s ms, %s days. Rows for range: %s', Date.now() - t0, Object.keys(idx).length,
+    JSON.stringify(Object.keys(idx).filter(k => +k >= from && +k <= to).map(k => k + ':' + idx[k])));
+  const t1 = Date.now();
+  const rows = TD_readBlock_(from, to, false);
+  Logger.log('Block read in %s ms, %s rows', Date.now() - t1, rows.length);
+}
+
+
+/* ---------------- Profile photos (Drive folder "Staff Photos") ---------------- */
+const TD_PHOTO_FOLDER = 'Staff Photos';
+const TD_PHOTO_MAX    = 2 * 1024 * 1024;   // 2 MB after browser resize
+
+function TD_photoFolder_() {
+  const props = PropertiesService.getScriptProperties();
+  const id = props.getProperty('TD_PHOTO_FOLDER_ID');
+  if (id) { try { return DriveApp.getFolderById(id); } catch (e) {} }
+  const it = DriveApp.getRootFolder().getFoldersByName(TD_PHOTO_FOLDER);
+  const folder = it.hasNext() ? it.next() : DriveApp.getRootFolder().createFolder(TD_PHOTO_FOLDER);
+  try { folder.setSharing(DriveApp.Access.ANYONE, DriveApp.Permission.VIEW); }
+  catch (e) { folder.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); }
+  props.setProperty('TD_PHOTO_FOLDER_ID', folder.getId());
+  return folder;
+}
+
+function TD_safeId_(userId) { return String(userId).toLowerCase().replace(/[^a-z0-9._-]/g, '_'); }
+
+function TD_photoUrl_(userId) {
+  const props = PropertiesService.getScriptProperties(), pk = 'TDP_' + TD_safeId_(userId);
+  const saved = props.getProperty(pk);
+  if (saved !== null) return saved === 'none' ? '' : saved;          // no Drive call
+  const url = TD_photoUrlFromDrive_(userId);
+  props.setProperty(pk, url || 'none');
+  return url;
+}
+function TD_photoUrlFromDrive_(userId) {
+  try {
+    const it = TD_photoFolder_().getFilesByName(TD_safeId_(userId) + '.jpg');
+    if (!it.hasNext()) return '';
+    const f = it.next();
+    return 'https://drive.google.com/thumbnail?id=' + f.getId() + '&sz=w300&v=' + f.getLastUpdated().getTime();
+  } catch (e) { return ''; }
+}
+
+function TD_uploadPhoto_(token, data, mime) {
+  const s = TD_session_(token);
+  if (!s) return { ok: false, error: 'SESSION_EXPIRED' };
+  if (!data) return { ok: false, error: 'No photo received' };
+  if (!/^image\/(jpeg|png|webp)$/.test(String(mime))) return { ok: false, error: 'Only JPG / PNG photos allowed' };
+  const bytes = Utilities.base64Decode(String(data).replace(/^data:[^,]+,/, ''));
+  if (bytes.length > TD_PHOTO_MAX) return { ok: false, error: 'Photo too large (max 2 MB)' };
+
+  const name = TD_safeId_(s.userId) + '.jpg';
+  const folder = TD_photoFolder_();
+  const old = folder.getFilesByName(name);          // replace previous photo
+  while (old.hasNext()) old.next().setTrashed(true);
+  const file = folder.createFile(Utilities.newBlob(bytes, 'image/jpeg', name));
+  try { file.setSharing(DriveApp.Access.ANYONE, DriveApp.Permission.VIEW); }
+  catch (e) { file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); }
+  const url = 'https://drive.google.com/thumbnail?id=' + file.getId() + '&sz=w300&v=' + Date.now();
+  PropertiesService.getScriptProperties().setProperty('TDP_' + TD_safeId_(s.userId), url);
+  return { ok: true, photo: url };
+}
+
+// Run ONCE from the editor: approves Drive access and creates/shares the "Staff Photos" folder.
+function TD_setupPhotos() {
+  const f = TD_photoFolder_();
+  Logger.log('Staff Photos folder: %s', f.getUrl());
+}
+
+
+// Debug: run from editor – shows how a user's name appears in Master (last 30 days). Change USER below.
+function TD_debugUser() {
+  const USER = 'gaurav';                                   // <-- login User ID (col H)
+  const matches = TD_users_().filter(r => String(r[TD_U.USER]).trim().toLowerCase() === USER);
+  if (!matches.length) return Logger.log('User ID not found in users tab: ' + USER);
+  if (matches.length > 1) Logger.log('WARNING: %s rows share User ID "%s": %s', matches.length, USER,
+    JSON.stringify(matches.map(r => r[TD_U.NAME])));
+  const name = String(matches[0][TD_U.NAME]).trim();
+  const tz = 'Asia/Kolkata', now = new Date();
+  const to = +Utilities.formatDate(now, tz, 'yyyyMMdd');
+  const from = +Utilities.formatDate(new Date(now.getTime() - 30 * 864e5), tz, 'yyyyMMdd');
+  Logger.log('Script TZ: %s | users-tab name: "%s" | range %s–%s', Session.getScriptTimeZone(), name, from, to);
+  const rows = TD_readBlock_(from, to, true).filter(r => { const k = TD_sheetKey_(r[TD_C.PLANNED]); return k >= from && k <= to; });
+  Logger.log('Master rows in range (all staff): %s', rows.length);
+  const email = String(matches[0][TD_U.EMAIL] || '').trim().toLowerCase();
+  const mine = rows.filter(r => TD_nameParts_(r[TD_C.NAME]).includes(TD_norm_(name)) ||
+    (email && String(r[TD_C.EMAIL] || '').toLowerCase().split(/[\s,;\/]+/).includes(email)));
+  Logger.log('Email in Doer List: "%s" | Master rows with this email: %s', email,
+    rows.filter(r => email && String(r[TD_C.EMAIL] || '').toLowerCase().includes(email)).length);
+  Logger.log('Rows the dashboard will show for "%s": %s', name, mine.length);
+  const words = TD_norm_(name).split(' ').filter(w => w.length > 2);
+  const similar = {};
+  rows.forEach(r => { const n = String(r[TD_C.NAME]); if (words.some(w => TD_norm_(n).includes(w))) similar[n] = (similar[n] || 0) + 1; });
+  Logger.log('Master names containing %s: %s', JSON.stringify(words), JSON.stringify(similar));
+}
